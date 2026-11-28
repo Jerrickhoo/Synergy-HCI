@@ -466,7 +466,7 @@ export function scoreProfile(
 
 export function createWorkspace(file, options = {}) {
   const now = () => options.now?.() ?? Date.now();
-  const storage = createStorage(file);
+  const storage = createStorage(file, { replica: options.replica });
   let db = storage.load();
   if (db.version !== 1 || !db.accounts)
     throw new Error(

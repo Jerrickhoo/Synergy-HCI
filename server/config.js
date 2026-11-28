@@ -4,6 +4,51 @@ import { loadEnvFile } from "node:process";
 
 if (existsSync(".env")) loadEnvFile(".env");
 
+// Supabase keeps the permanent copy of the data and uploads (server/supabase.js).
+// Both values unset: the local database is the only copy.
+function supabaseSettings(env, file) {
+  const url = (env.SUPABASE_URL || "").trim();
+  const key = (
+    env.SUPABASE_SECRET_KEY ||
+    env.SUPABASE_SERVICE_ROLE_KEY ||
+    ""
+  ).trim();
+  if (!url && !key) return null;
+  if (!url || !key)
+    throw new Error(
+      "Supabase needs both SUPABASE_URL and SUPABASE_SECRET_KEY.",
+    );
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Set SUPABASE_URL to https://<project>.supabase.co.");
+  }
+  const local = ["localhost", "127.0.0.1"].includes(parsed.hostname);
+  if (
+    (parsed.protocol !== "https:" && !local) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    !["", "/"].includes(parsed.pathname)
+  )
+    throw new Error("Set SUPABASE_URL to https://<project>.supabase.co.");
+  // The publishable/anon key is for browsers and can't reach the private table.
+  if (key.startsWith("sb_publishable_"))
+    throw new Error(
+      "SUPABASE_SECRET_KEY needs the secret key (sb_secret_...), not the publishable key.",
+    );
+  if (!/\.(sqlite|db)$/i.test(file))
+    throw new Error("Supabase needs SYNERGY_DATA_FILE to be a .sqlite file.");
+  const bucket = (env.SUPABASE_BUCKET || "synergy-uploads").trim();
+  if (!/^[a-z0-9][a-z0-9_-]{1,62}$/.test(bucket))
+    throw new Error(
+      "SUPABASE_BUCKET may use lowercase letters, digits, - and _.",
+    );
+  return { url: parsed.origin, key, bucket };
+}
+
 export function configuration(env = process.env) {
   const production = env.NODE_ENV === "production";
   // Unset means demo. Anything other than true/false is a typo, not a default.
@@ -66,6 +111,7 @@ export function configuration(env = process.env) {
     // When set, the header above counts only on requests Netlify signed.
     proxySecret: env.SYNERGY_PROXY_SECRET || "",
   };
+  config.supabase = supabaseSettings(env, file);
   if (
     !Number.isFinite(config.backupIntervalHours) ||
     config.backupIntervalHours < 1

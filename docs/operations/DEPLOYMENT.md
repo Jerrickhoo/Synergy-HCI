@@ -11,12 +11,12 @@ Use Node.js 24+ and run `npm install` followed by `npm run dev`. For a built pre
 ## Render
 
 1. Commit and push the reviewed source, including `render.yaml`, to the repository connected to Render.
-2. Create or update a Blueprint using `render.yaml`. It configures one free Node service in Singapore, so no payment card is needed. The free plan has no persistent disk: accounts and uploads reset on every deploy or restart, and the service sleeps when idle (the first request after a quiet spell can time out at Netlify's proxy; retry once it wakes). For lasting data, switch to a paid plan with a 1 GB disk as described in `render.yaml` and review the hosting charges first.
+2. Create or update a Blueprint using `render.yaml`. It configures one free Node service in Singapore, so no payment card is needed. The free plan has no persistent disk, and the service sleeps when idle (the first request after a quiet spell can time out at Netlify's proxy; retry once it wakes). To keep accounts and uploads across deploys and restarts at no cost, connect a free Supabase project as described under [Supabase (Free plan)](#supabase-free-plan); without it they reset every time.
 3. The Blueprint runs real accounts (`SYNERGY_DEMO_MODE=false`) with Brevo email. When asked, enter `BREVO_API_KEY` and `EMAIL_FROM` (a verified Brevo sender); Render generates `BREVO_WEBHOOK_SECRET`. Then register the Brevo webhook described under Mentorship email at `https://synergy-prototype.netlify.app/api/email/brevo-webhook`, with that generated secret as the bearer token. `SYNERGY_ADMIN_EMAILS` is optional and lists local password accounts allowed to moderate. For a demo-only service, set `SYNERGY_DEMO_MODE=true` and remove the email variables.
 4. The build runs `npm ci --include=dev && npm run build`; startup runs `npm start`. The server binds to `0.0.0.0:$PORT` in production and uses `/api/health` for readiness.
 5. Check both roles, refresh, sign-out and the collaboration flows you will present on the resulting HTTPS URL.
 
-Accounts and uploads live together under `/var/data`. Keep one server instance and one writer per database. Use persistent storage; a static deployment of `dist/` cannot run the local API or preserve work. Updating this repository does not automatically update an existing hosted service's environment settings.
+Without Supabase, accounts and uploads live together beside the data file and need a persistent disk to last. Keep one server instance and one writer per database. Use persistent storage; a static deployment of `dist/` cannot run the local API or preserve work. Updating this repository does not automatically update an existing hosted service's environment settings.
 
 ## Netlify frontend
 
@@ -40,6 +40,28 @@ To work on the frontend against the hosted accounts, set `SYNERGY_API_TARGET=htt
 4. Set `GOOGLE_CLIENT_ID` to that client ID on Render (and in a local `.env` when running the local API). Without it, the button explains that Google sync is not set up.
 
 The Content-Security-Policy in `netlify.toml` and `server/start.js` allows Google's sign-in script (`accounts.google.com/gsi`) and API host (`www.googleapis.com`) for this.
+
+## Supabase (Free plan)
+
+Supabase keeps the permanent copy of the workspace records and uploaded files, so a host without a lasting disk, such as Render's free plan, keeps them across deploys, restarts and idle sleeps. Everything here stays on Supabase's Free plan: no payment card, no paid add-ons, and no npm packages (the server calls Supabase's REST and Storage APIs over HTTPS).
+
+How it works: the server still works from its local SQLite file. At startup it downloads every record from Supabase into that file, replacing what was there (any different local data is first copied to `synergy.before-supabase-<time>.sqlite` beside it). If the Supabase project is empty, it is seeded from the local file instead. After that, each save is pushed to Supabase about 150 ms later as one atomic batch. Uploaded evidence and profile photos are stored in a private bucket before the upload is confirmed, and a server whose disk lost them fetches them back on first use. Sign-in sessions are still held in memory, so a restart signs everyone out.
+
+Setup:
+
+1. Create a free project at [supabase.com](https://supabase.com), in the region closest to the Render service (Singapore, Southeast Asia).
+2. Open **SQL Editor**, paste [`supabase/schema.sql`](../../supabase/schema.sql) and run it. It creates the `synergy_records` table (row level security on, no browser access), the `synergy_commit` function and the private `synergy-uploads` bucket. Running it again is safe.
+3. From **Project Settings > API Keys**, copy the project URL and a **secret** key (`sb_secret_...`; the legacy `service_role` key also works). Never use the publishable/anon key, and never put the secret key in the frontend or Netlify.
+4. Set `SUPABASE_URL` and `SUPABASE_SECRET_KEY` on the Render service (or in `.env` locally) and redeploy. The log shows `supabase_seeded` or `supabase_restored`.
+
+Rules and limits:
+
+- Run one Synergy server per Supabase project. If another server saves to the same project, this one refuses further saves rather than overwrite them, and `/api/health` returns 503 with `supabase.error: "conflict"`; restart it to reload. For localhost against the hosted data, use `SYNERGY_API_TARGET` instead of a second server.
+- Startup fails with a plain message if Supabase is unreachable, the key is refused, or the schema hasn't been run. It never starts from an empty database while the project holds data.
+- If Supabase is briefly unreachable, saves keep working and are retried (1 s, doubling to 30 s). `/api/health` reports `supabase.pending` and `supabase.lastSyncAt`. Changes not yet pushed are lost if the server stops before Supabase returns; on shutdown the server waits up to 20 s for them.
+- Free plan quotas: 500 MB database, 1 GB file storage, 5 GB egress per month, 50 MB per file, two active projects. Synergy's own limits (5 MB per file, 50 MB per account) stay well inside them. A startup reads the whole database once (about 0.5 MB with the showcase data), and saves are uploads, which don't count as egress. The Free plan has no payment method, so exceeding a quota restricts the project instead of billing it.
+- Free projects pause after a week without activity. A paused project stops the server from starting: restore it from the Supabase dashboard, and check it before rehearsals and presentation day.
+- `npm run backup` copies the local file and local uploads only. Don't rely on the Free plan's own backups: export the `synergy_records` table (Table Editor > Export to CSV, or `pg_dump`) before risky changes.
 
 ## Storage and operations
 

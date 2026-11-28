@@ -36,7 +36,64 @@ export function readWorkspaceSnapshot(file) {
   }
 }
 
-export function createStorage(file) {
+// Every record row, for comparing or seeding another copy of the database.
+export function readSqliteRecords(file) {
+  if (!existsSync(file)) return [];
+  const database = new DatabaseSync(file, { readOnly: true });
+  try {
+    const table = database
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='records'",
+      )
+      .get();
+    return table
+      ? database.prepare("SELECT kind, id, value FROM records").all()
+      : [];
+  } finally {
+    database.close();
+  }
+}
+
+// Replaces every record row with `rows`. When the file already held other
+// data, a copy of it is kept beside it first and its path returned.
+export function replaceSqliteRecords(file, rows, keepCopy = true) {
+  mkdirSync(dirname(file), { recursive: true });
+  const database = new DatabaseSync(file);
+  try {
+    database.exec(
+      "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS records (kind TEXT NOT NULL, id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind, id));",
+    );
+    let copy = null;
+    const count = database.prepare("SELECT COUNT(*) AS n FROM records").get().n;
+    if (keepCopy && count > 0) {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      copy = join(dirname(file), `synergy.before-supabase-${stamp}.sqlite`);
+      database.exec(`VACUUM INTO '${copy.replaceAll("'", "''")}'`);
+    }
+    const insert = database.prepare(
+      "INSERT INTO records(kind,id,value) VALUES (?,?,?)",
+    );
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      database.exec("DELETE FROM records");
+      for (const row of rows) insert.run(row.kind, row.id, row.value);
+      database.exec("COMMIT");
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
+    chmodSync(file, 0o600);
+    return copy;
+  } finally {
+    database.close();
+  }
+}
+
+// `replica` (server/supabase.js) receives every committed change, so a
+// hosted database keeps the permanent copy of this file.
+export function createStorage(file, { replica = null } = {}) {
+  if (!sqliteFile(file) && replica)
+    throw new Error("Supabase needs a .sqlite data file.");
   if (!sqliteFile(file))
     return {
       load: () => (existsSync(file) ? readWorkspaceSnapshot(file) : empty()),
@@ -120,6 +177,11 @@ export function createStorage(file) {
             next.set(`account:${accountId}`, encode(account));
         else next.set(`meta:${id}`, encode(value));
       }
+      // Refuses the save before anything changes when the hosted copy can
+      // no longer be kept in step.
+      replica?.ready();
+      const upserts = [];
+      const removes = [];
       database.exec("BEGIN IMMEDIATE");
       try {
         if (Number(revision.get()?.value || 0) !== expectedRevision)
@@ -129,12 +191,20 @@ export function createStorage(file) {
         for (const [key, value] of next)
           if (cached.get(key) !== value) {
             const split = key.indexOf(":");
-            upsert.run(key.slice(0, split), key.slice(split + 1), value);
+            const row = {
+              kind: key.slice(0, split),
+              id: key.slice(split + 1),
+              value,
+            };
+            upsert.run(row.kind, row.id, row.value);
+            upserts.push(row);
           }
         for (const key of cached.keys())
           if (!next.has(key)) {
             const split = key.indexOf(":");
-            remove.run(key.slice(0, split), key.slice(split + 1));
+            const row = { kind: key.slice(0, split), id: key.slice(split + 1) };
+            remove.run(row.kind, row.id);
+            removes.push(row);
           }
         database.exec("COMMIT");
         cached = next;
@@ -142,6 +212,7 @@ export function createStorage(file) {
         database.exec("ROLLBACK");
         throw error;
       }
+      replica?.queue(upserts, removes);
     },
     health() {
       if (database.prepare("PRAGMA quick_check").get().quick_check !== "ok")

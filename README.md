@@ -105,7 +105,7 @@ With demo mode off, Matches lists only other real accounts, so it starts empty. 
 
 ## Storage and account controls
 
-New workspaces use transactional SQLite with WAL at `.data/synergy.sqlite`. The previous neighboring `synergy.json` is imported once when an empty default database is opened; its original is preserved. Explicit JSON paths remain supported. Uploads live beside the database in `uploads/`. Set `SYNERGY_DATA_FILE` to change the location. Run one application writer per database.
+New workspaces use transactional SQLite with WAL at `.data/synergy.sqlite`. The previous neighboring `synergy.json` is imported once when an empty default database is opened; its original is preserved. Explicit JSON paths remain supported. Uploads live beside the database in `uploads/`. Set `SYNERGY_DATA_FILE` to change the location. Run one application writer per database. Optionally, `SUPABASE_URL` and `SUPABASE_SECRET_KEY` keep the permanent copy of the records and uploads in a free Supabase project, restored at every startup, so a host without a lasting disk keeps them; see [Supabase (Free plan)](docs/operations/DEPLOYMENT.md#supabase-free-plan).
 
 The local API requires an account session and enforces profile ownership and room membership. Simulated partner behavior exists only for prototype preview accounts working with server-verified fictional fixtures, with demo mode enabled. A fictional partner can accept a pending introduction or mentorship request, and a fictional mentor can confirm a mentorship goal, through explicit simulation actions. Goal simulation uses the same confirm-goal rule as a real mentor. Fictional exchange partners can also respond to terms, milestones, revisions and reviews. Repeated requests reuse the same room. Real accounts, real counterpart profiles, other preview accounts, withdrawn introductions and hidden or blocked profiles cannot use this exception, and terms, confirmations, dispute resolutions and reviews between real accounts always require the other participant. Tokens are scoped to a browser tab and survive refreshes; restarting the server ends sessions. Prototype accounts and edits remain in the database after sign-out and are not automatically deleted. Preview passwords are salted and hashed with scrypt, and the preview email is stored apart from password sign-in, so it never becomes a local account login. To present an empty workspace, use a new data file.
 
@@ -145,6 +145,7 @@ Checks cover account isolation, simulated sign-in and role selection, profile ed
 - `server/features.js`: collaboration lifecycle, moderation and in-app notifications.
 - `server/delivery.js` and `server/mentor-email.js`: durable outbox, email stub, Brevo adapter and suppression.
 - `server/storage.js`: transactional SQLite persistence and atomic JSON compatibility.
+- `server/supabase.js` and `supabase/schema.sql`: optional Supabase copy of the records and uploads.
 - `server/accounts.js`: visibility, blocking, exports, sessions and deletion.
 - `server/operations.js` and `server/backup.js`: storage readiness and consistent backups.
 - `server/start.js`: server for the built app.

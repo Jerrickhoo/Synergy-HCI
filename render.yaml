@@ -2,10 +2,10 @@ services:
   - type: web
     name: synergy-prototype-api
     runtime: node
-    # Free plan: no card needed, but no persistent disk (accounts and uploads
-    # reset on every deploy or restart) and the service sleeps when idle.
-    # For lasting data, use a paid plan, add a 1 GB disk mounted at /var/data
-    # and set SYNERGY_DATA_FILE to /var/data/synergy.sqlite.
+    # Free plan: no card needed, but no persistent disk and the service
+    # sleeps when idle. Set SUPABASE_URL and SUPABASE_SECRET_KEY below (a free
+    # Supabase project) and accounts and uploads survive deploys and restarts;
+    # without them they reset every time.
     plan: free
     region: singapore
     numInstances: 1
@@ -30,8 +30,8 @@ services:
       - key: SYNERGY_SIMULATE_VERIFICATION
         value: "true"
       # Adds the fictional showcase mentors and startups at every start-up, so
-      # Matches is populated even though the free plan starts from an empty
-      # database. They share the public password in README.md.
+      # Matches is populated even when the database starts empty. Existing
+      # showcase accounts are kept. They share the public password in README.md.
       - key: SYNERGY_SHOWCASE_PROFILES
         value: "true"
       # Adds the test logins startup@gmail.com and mentor@gmail.com (password
@@ -68,4 +68,11 @@ services:
       # Google Calendar and Tasks sync on Home: the OAuth client ID from
       # Google Cloud (docs/operations/DEPLOYMENT.md). Render asks for it.
       - key: GOOGLE_CLIENT_ID
+        sync: false
+      # Permanent copy of the data and uploads in a free Supabase project
+      # (supabase/schema.sql, docs/operations/DEPLOYMENT.md). Render asks for
+      # both; leave them empty to keep the reset-on-restart behaviour.
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SECRET_KEY
         sync: false

@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 import { createReadStream, statSync } from "node:fs";
 import { resolve, extname, sep } from "node:path";
-import { createApi } from "./api.js";
+import { startApi } from "./api.js";
+import { logEvent } from "./operations.js";
 
 const root = resolve("dist");
 const types = {
@@ -12,7 +13,14 @@ const types = {
   ".png": "image/png",
   ".ico": "image/x-icon",
 };
-const api = createApi();
+let api;
+try {
+  // With Supabase configured, this first restores the data from it.
+  api = await startApi();
+} catch (error) {
+  console.error(`Synergy couldn't start: ${error.message}`);
+  process.exit(1);
+}
 const operationsTimer = setInterval(() => {
   api.runOperations();
 }, 60000);
@@ -50,9 +58,10 @@ const server = createServer((req, res) =>
   }),
 );
 const port = Number(process.env.PORT || 4173);
-server.once("close", () => {
+server.once("close", async () => {
   clearInterval(operationsTimer);
-  api.close();
+  // Waits (up to 20 s) for the last saves to reach Supabase.
+  if (!(await api.close())) logEvent("supabase_flush_incomplete", {});
 });
 for (const signal of ["SIGINT", "SIGTERM"])
   process.once(signal, () => {

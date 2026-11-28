@@ -2,9 +2,9 @@ import { bearerToken, equalSecret } from "./secrets.js";
 import { describeDevice } from "./auth-email.js";
 import { mentorEmailKinds } from "../src/data/mentor-email.js";
 import { createOperations, logFailure } from "./operations.js";
-import { resolve, dirname, join } from "node:path";
-import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
+import { resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { openSupabase, createUploadStore } from "./supabase.js";
 import {
   createWorkspace,
   WorkspaceError,
@@ -19,15 +19,60 @@ import {
   createAttemptLimiter,
 } from "./rate-limit.js";
 
+// Connects to Supabase first when it is configured, then opens the API.
+export async function startApi(config = configuration()) {
+  const supabase = config.supabase
+    ? await openSupabase(config.supabase, config.file)
+    : null;
+  return createApi({ config, supabase });
+}
+
 export function createApi({
   config = configuration(),
   file = config.file,
+  // From openSupabase(); required when config.supabase is set.
+  supabase = null,
   authAttemptsPerMinute = 30,
   authAttemptsPerEmailPerMinute = 10,
 } = {}) {
-  const workspace = createWorkspace(file, config);
+  if (config.supabase && !supabase)
+    throw new Error(
+      "Supabase is configured: start the API with startApi(), which connects to it first.",
+    );
+  const workspace = createWorkspace(
+    file,
+    supabase ? { ...config, replica: supabase.replica } : config,
+  );
   const operations = createOperations(config, () => workspace.health());
-  const uploads = resolve(dirname(file), "uploads");
+  const uploads = createUploadStore(
+    resolve(dirname(file), "uploads"),
+    supabase?.client,
+  );
+  // Reads an upload, telling a file that exists nowhere (404) apart from
+  // Supabase being unreachable for now (503).
+  const readUpload = async (id, missing) => {
+    try {
+      return await uploads.read(id);
+    } catch (error) {
+      if (error.code === "ENOENT") throw new WorkspaceError(missing, 404);
+      logFailure("upload_read_failed", error);
+      throw new WorkspaceError(
+        "Couldn't load this file right now. Try again in a moment.",
+        503,
+      );
+    }
+  };
+  const storeUpload = async (metadata, bytes) => {
+    try {
+      await uploads.put(metadata, bytes);
+    } catch (error) {
+      logFailure("upload_store_failed", error);
+      throw new WorkspaceError(
+        "Couldn't save the file right now. Try again in a moment.",
+        503,
+      );
+    }
+  };
   const allowAttempt = createAttemptLimiter();
   const api = async function api(req, res, next) {
     const url = new URL(req.url, "http://localhost");
@@ -52,7 +97,11 @@ export function createApi({
       }
       if (req.method === "GET" && url.pathname === "/api/health") {
         const health = operations.health();
-        return send(health.ok ? 200 : 503, health);
+        if (!supabase) return send(health.ok ? 200 : 503, health);
+        // Unsynced changes alone stay healthy: a restart would discard them.
+        const status = supabase.replica.status();
+        const ok = health.ok && status.error !== "conflict";
+        return send(ok ? 200 : 503, { ...health, ok, supabase: status });
       }
       if (
         url.pathname === "/api/email/brevo-webhook" &&
@@ -120,27 +169,20 @@ export function createApi({
       );
       if (req.method === "GET" && avatarRoute) {
         const metadata = workspace.avatarFor(token, avatarRoute[1]);
-        let bytes;
-        try {
-          bytes = readFileSync(join(uploads, metadata.id));
-        } catch {
-          throw new WorkspaceError("Profile photo unavailable.", 404);
-        }
+        const bytes = await readUpload(
+          metadata.id,
+          "Profile photo unavailable.",
+        );
         res.setHeader("Content-Type", "image/webp");
         res.setHeader("Content-Security-Policy", "default-src 'none'");
         return res.end(bytes);
       }
       if (req.method === "GET" && fileRoute) {
         const metadata = workspace.fileFor(token, fileRoute[1]);
-        let bytes;
-        try {
-          bytes = readFileSync(join(uploads, metadata.id));
-        } catch {
-          throw new WorkspaceError(
-            "File unavailable on the server. Please ask your partner to upload it again.",
-            404,
-          );
-        }
+        const bytes = await readUpload(
+          metadata.id,
+          "File unavailable on the server. Please ask your partner to upload it again.",
+        );
         res.setHeader("Content-Type", metadata.type);
         res.setHeader(
           "Content-Disposition",
@@ -200,17 +242,11 @@ export function createApi({
         }
         const metadata = { id: randomUUID(), ...inspectFile(name, bytes) };
         workspace.authorizeUpload(token, input, bytes.length);
-        mkdirSync(uploads, { recursive: true });
-        const destination = join(uploads, metadata.id);
-        writeFileSync(destination, bytes, { flag: "wx", mode: 0o600 });
+        await storeUpload(metadata, bytes);
         try {
           return send(200, workspace.attachFile(token, input, metadata));
         } catch (error) {
-          try {
-            unlinkSync(destination);
-          } catch {
-            /* Keep original error. */
-          }
+          uploads.discard(metadata.id);
           throw error;
         }
       }
@@ -335,16 +371,11 @@ export function createApi({
           input,
           photos.reduce((sum, photo) => sum + photo.bytes.length, 0),
         );
-        mkdirSync(uploads, { recursive: true });
         const avatars = {};
         const written = [];
         const discard = (keep) => {
           for (const metadata of written)
-            try {
-              if (!keep(metadata)) unlinkSync(join(uploads, metadata.id));
-            } catch {
-              /* Preserve the original outcome. */
-            }
+            if (!keep(metadata)) uploads.discard(metadata.id);
         };
         try {
           for (const { field, bytes } of photos) {
@@ -355,10 +386,7 @@ export function createApi({
               size: bytes.length,
               field,
             };
-            writeFileSync(join(uploads, metadata.id), bytes, {
-              flag: "wx",
-              mode: 0o600,
-            });
+            await storeUpload(metadata, bytes);
             written.push(metadata);
             avatars[field] = metadata;
           }
@@ -390,7 +418,12 @@ export function createApi({
       });
     }
   };
-  api.close = () => workspace.close();
+  // Resolves true once every saved change has reached Supabase (or at once
+  // without Supabase), false when the wait timed out.
+  api.close = () => {
+    workspace.close();
+    return supabase ? supabase.replica.flush() : Promise.resolve(true);
+  };
   api.runOperations = () => {
     operations.tick();
     return workspace
@@ -401,9 +434,10 @@ export function createApi({
 }
 
 export function workspacePlugin() {
-  let api;
-  const install = (server) => {
-    api ||= createApi();
+  let starting;
+  const install = async (server) => {
+    starting ||= startApi();
+    const api = await starting;
     server.middlewares.use(api);
     const timer = setInterval(() => {
       api.runOperations();

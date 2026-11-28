@@ -3,7 +3,7 @@
 # Synergy: Supabase Migration and API Implementation Roadmap
 
 Created: October 27, 2026  
-Status: Proposed roadmap; implementation has not started  
+Status: Started November 29, 2026. Supabase PostgreSQL and Storage now keep the permanent copy of the existing record rows and uploads (see [Deployment](../operations/DEPLOYMENT.md#supabase-free-plan)); the relational data model below (Phase 2) and later phases have not started.
 Recommended approach: Keep React and the Node.js API; introduce Supabase PostgreSQL and Storage first, then consider Supabase Auth and Realtime.
 
 ## 1. Intended outcome
