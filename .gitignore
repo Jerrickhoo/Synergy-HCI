@@ -11,3 +11,5 @@ output/
 .env.*
 !.env.example
 .netlify/
+# Supabase CLI link and cache (local to each machine)
+supabase/.temp/
